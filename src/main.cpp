@@ -32,33 +32,6 @@ const bool enableValidationLayers = false;
 const bool enableValidationLayers = true;
 #endif
 
-// debug messenger for validation layer
-VkResult CreateDebugUtilsMessengerEXT(
-    VkInstance instance, const VkDebugUtilsMessengerCreateInfoEXT *pCreateInfo,
-    const VkAllocationCallbacks *pAllocator,
-    VkDebugUtilsMessengerEXT *pDebugMessenger) {
-  // get the function pointer for vkCreateDebugUtilsMessengerEXT which will be
-  // simmilar to the vkCreateInstance function pointer. This is because the
-  // debug messenger is an extension and not part of the core Vulkan API.
-  auto func = (PFN_vkCreateDebugUtilsMessengerEXT)vkGetInstanceProcAddr(
-      instance, "vkCreateDebugUtilsMessengerEXT");
-  if (func != nullptr) {
-    return func(instance, pCreateInfo, pAllocator, pDebugMessenger);
-  } else {
-    return VK_ERROR_EXTENSION_NOT_PRESENT;
-  }
-}
-
-void DestroyDebugUtilsMessengerEXT(VkInstance instance,
-                                   VkDebugUtilsMessengerEXT debugMessenger,
-                                   const VkAllocationCallbacks *pAllocator) {
-  auto func = (PFN_vkDestroyDebugUtilsMessengerEXT)vkGetInstanceProcAddr(
-      instance, "vkDestroyDebugUtilsMessengerEXT");
-  if (func != nullptr) {
-    func(instance, debugMessenger, pAllocator);
-  }
-}
-
 class HelloTriangleApplication {
 
 public:
@@ -81,6 +54,7 @@ private:
       "VK_LAYER_KHRONOS_validation"};
   // debug messenger for validation layer
   VkDebugUtilsMessengerEXT debugMessenger;
+  VkDebugUtilsMessengerCreateInfoEXT debugCreateInfo;
 
   void initWindow() {
     // Initialize only the video subsystem
@@ -106,7 +80,9 @@ private:
   void initVulkan() {
     // create Vulkan instance
     createInstance();
-    setupDebugMessenger();
+    if (enableValidationLayers) {
+      setupDebugMessenger();
+    }
   }
 
   void mainLoop() {
@@ -129,10 +105,12 @@ private:
     if (window) {
       // Destroy debug messenger if validation layers are enabled
       if (enableValidationLayers) {
-        DestroyDebugUtilsMessengerEXT(instance, debugMessenger, nullptr);
+        // destroy the debug messenger using the function pointer
+        destroyDebugUtilsMessengerEXT(instance, debugMessenger, nullptr);
       }
-      // Destroy Vulkan instance
+
       vkDestroyInstance(instance, nullptr);
+      // Destroy Vulkan instance
       SDL_DestroyWindow(window);
 
       window = nullptr;
@@ -177,7 +155,6 @@ private:
     // required for the application to run
 
     // create the debug info for the validation layer if enabled
-    VkDebugUtilsMessengerCreateInfoEXT debugCreateInfo;
 
     // attach the validation layers if enabled as it is optional and not
     // required for the application to run
@@ -283,6 +260,32 @@ private:
     }
     return true;
   }
+
+  VkResult CreateDebugUtilsMessengerEXT(
+      VkInstance instance,
+      const VkDebugUtilsMessengerCreateInfoEXT *pCreateInfo,
+      const VkAllocationCallbacks *pAllocator,
+      VkDebugUtilsMessengerEXT *pDebugMessenger) {
+    auto func = (PFN_vkCreateDebugUtilsMessengerEXT)vkGetInstanceProcAddr(
+        instance, "vkCreateDebugUtilsMessengerEXT");
+    if (func != nullptr) {
+      return func(instance, pCreateInfo, pAllocator, pDebugMessenger);
+    } else {
+      return VK_ERROR_EXTENSION_NOT_PRESENT;
+    }
+  }
+
+  void destroyDebugUtilsMessengerEXT(VkInstance instance,
+                                     VkDebugUtilsMessengerEXT debugMessenger,
+                                     const VkAllocationCallbacks *pAllocator) {
+    auto func = (PFN_vkDestroyDebugUtilsMessengerEXT)vkGetInstanceProcAddr(
+        instance, "vkDestroyDebugUtilsMessengerEXT");
+    if (func != nullptr) {
+      func(instance, debugMessenger, pAllocator);
+    }
+  }
+
+  // debug callback function for validation layer
   static VKAPI_ATTR VkBool32 VKAPI_CALL
   debugCallback(VkDebugUtilsMessageSeverityFlagBitsEXT messageSeverity,
                 VkDebugUtilsMessageTypeFlagsEXT messageType,
