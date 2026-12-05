@@ -4,6 +4,7 @@
 
 #include "SDL3/SDL_events.h"
 #include "SDL3/SDL_oldnames.h"
+#include "SDL3/SDL_stdinc.h"
 #include "vulkan/vk_platform.h"
 #include "vulkan/vulkan_core.h"
 
@@ -19,6 +20,8 @@
 #include <cstdlib>
 #include <exception>
 #include <iostream>
+#include <optional>
+#include <set>
 #include <stdexcept>
 #include <vector>
 
@@ -31,6 +34,20 @@ const bool enableValidationLayers = false;
 #else
 const bool enableValidationLayers = true;
 #endif
+
+const std::vector<const char *> deviceExtensions = {};
+// validation layer vector
+const std::vector<const char *> validationLayers = {
+    "VK_LAYER_KHRONOS_validation"};
+// struct to hold the queue family indices for the physical device
+struct QueueFamilyIndices {
+  std::optional<uint32_t> graphicsFamily;
+  std::optional<uint32_t> presentFamily;
+
+  bool isComplete() {
+    return graphicsFamily.has_value() && presentFamily.has_value();
+  }
+};
 
 class HelloTriangleApplication {
 
@@ -49,12 +66,18 @@ private:
 
   // vulkan instance, device, swapchain, etc. would be declared here
   VkInstance instance;
-  // validation layer vector
-  const std::vector<const char *> validationLayers = {
-      "VK_LAYER_KHRONOS_validation"};
+
   // debug messenger for validation layer
   VkDebugUtilsMessengerEXT debugMessenger;
   VkDebugUtilsMessengerCreateInfoEXT debugCreateInfo;
+
+  // physycal device, logical device
+  VkPhysicalDevice physicalDevice = VK_NULL_HANDLE;
+
+  VkDevice device;
+  VkQueue graphicsQueue;
+  VkQueue presentQueue;
+  VkSurfaceKHR surface;
 
   void initWindow() {
     // Initialize only the video subsystem
@@ -83,6 +106,18 @@ private:
     if (enableValidationLayers) {
       setupDebugMessenger();
     }
+    createSurface();
+    pickPhysicalDevice();
+    createLogicalDevice();
+  }
+
+  void createSurface() {
+    // create a Vulkan surface for the SDL window
+    // create allocator for the surface
+    if (!SDL_Vulkan_CreateSurface(window, instance, nullptr, &surface)) {
+      throw std::runtime_error(
+          std::string("failed to create window surface! ") + SDL_GetError());
+    }
   }
 
   void mainLoop() {
@@ -103,12 +138,13 @@ private:
 
   void terminateApplication() {
     if (window) {
+      vkDestroyDevice(device, nullptr);
       // Destroy debug messenger if validation layers are enabled
       if (enableValidationLayers) {
         // destroy the debug messenger using the function pointer
         destroyDebugUtilsMessengerEXT(instance, debugMessenger, nullptr);
       }
-
+      vkDestroySurfaceKHR(instance, surface, nullptr);
       vkDestroyInstance(instance, nullptr);
       // Destroy Vulkan instance
       SDL_DestroyWindow(window);
@@ -134,6 +170,7 @@ private:
         .applicationVersion = VK_MAKE_VERSION(1, 0, 0),
         .pEngineName = "No Engine",
         .engineVersion = VK_MAKE_VERSION(1, 0, 0),
+        .apiVersion = VK_API_VERSION_1_2, // needed to query the driver name
     };
 
     // create vulkan info
@@ -147,10 +184,7 @@ private:
     createInfo.enabledExtensionCount = static_cast<uint32_t>(extensions.size());
     createInfo.ppEnabledExtensionNames = extensions.data();
     // for mac os
-#ifdef __APPLE__
-    createInfo.enabledLayerCount |=
-        VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR;
-#endif
+    createInfo.flags |= VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR;
     // attach the validation layers if enabled as it is optional and not
     // required for the application to run
 
@@ -174,21 +208,27 @@ private:
       throw std::runtime_error("failed to create instance!");
     }
 
-    printAvailableExtensions();
+    // printAvailableExtensions();
   }
 
   // function to get the required extensions for Vulkan from SDL
   std::vector<const char *> getRequiredExtensions() {
-    std::vector<const char *> extensionsVector;
     // get the number of extensions required by SDL
-    unsigned int sdlExtensionCount = 0;
     Uint32 extensionCount = 0;
     const char *const *extensions =
         SDL_Vulkan_GetInstanceExtensions(&extensionCount);
     if (!extensions) {
       throw std::runtime_error("Failed to get Vulkan extensions from SDL");
     }
+    // surface extensions: without them SDL_Vulkan_CreateSurface fails
+    std::vector<const char *> extensionsVector(extensions,
+                                               extensions + extensionCount);
+#ifdef __APPLE__
     extensionsVector.push_back(VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME);
+    extensionsVector.push_back(
+        VK_KHR_GET_PHYSICAL_DEVICE_PROPERTIES_2_EXTENSION_NAME);
+#endif
+
     // add the extensions to the vector inspectoin report
     if (enableValidationLayers) {
       extensionsVector.push_back(VK_EXT_DEBUG_UTILS_EXTENSION_NAME);
@@ -293,6 +333,156 @@ private:
                 void *pUserData) {
     std::cerr << "validation layer: " << pCallbackData->pMessage << std::endl;
     return VK_FALSE;
+  }
+  void pickPhysicalDevice() {
+    uint32_t deviceCount = 0;
+    vkEnumeratePhysicalDevices(instance, &deviceCount, nullptr);
+    if (deviceCount == 0) {
+      throw std::runtime_error("failed to find GPUs with Vulkan support!");
+    }
+    // get the list of devices
+    std::vector<VkPhysicalDevice> devices(deviceCount);
+    vkEnumeratePhysicalDevices(instance, &deviceCount, devices.data());
+    for (const auto &device : devices) {
+      // shortcut: assumes every device supports Vulkan 1.2; check apiVersion if
+      // targeting older GPUs
+      VkPhysicalDeviceDriverProperties driverProperties = {
+          .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES};
+      VkPhysicalDeviceProperties2 properties = {
+          .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2,
+          .pNext = &driverProperties};
+      vkGetPhysicalDeviceProperties2(device, &properties);
+      std::cout << "GPU: " << properties.properties.deviceName << " and "
+                << properties.properties.deviceType
+                << ", driver: " << driverProperties.driverName << std::endl;
+      printQueueFamilies(device);
+    }
+
+    for (const auto &device : devices) {
+      if (isDeviceSuitable(device)) {
+        physicalDevice = device;
+        break;
+      }
+    }
+
+    if (physicalDevice == VK_NULL_HANDLE) {
+      throw std::runtime_error("failed to find a suitable GPU!");
+    }
+  }
+
+  // create logical device and get the graphics queue
+  void createLogicalDevice() {
+    QueueFamilyIndices indices = findQueueFamilies(physicalDevice);
+    // create the queue create info for the graphics queue
+    std::vector<VkDeviceQueueCreateInfo> queueCreateInfos;
+    // use a set to avoid duplicate queue families
+    std::set<uint32_t> uniqueQueueFamilies = {indices.graphicsFamily.value(),
+                                              indices.presentFamily.value()};
+    float queuePriority = 1.0f;
+    // create the queue create info for each unique queue family
+    for (uint32_t queueFamily : uniqueQueueFamilies) {
+      VkDeviceQueueCreateInfo queueCreateInfo = {
+          .sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,
+          .queueFamilyIndex = queueFamily,
+          .queueCount = 1,
+          .pQueuePriorities = &queuePriority, // Highest
+
+      };
+      queueCreateInfos.push_back(queueCreateInfo);
+    }
+
+    uint32_t count = 0;
+    vkEnumerateDeviceExtensionProperties(physicalDevice, nullptr, &count,
+                                         nullptr);
+    std::vector<VkExtensionProperties> available(count);
+    vkEnumerateDeviceExtensionProperties(physicalDevice, nullptr, &count,
+                                         available.data());
+
+    std::vector<const char *> enabledExtensions = deviceExtensions;
+    for (const auto &e : available)
+      if (strcmp(e.extensionName, "VK_KHR_portability_subset") == 0)
+        enabledExtensions.push_back("VK_KHR_portability_subset");
+
+    VkPhysicalDeviceFeatures deviceFeatures = {};
+
+    VkDeviceCreateInfo createInfo = {
+        .sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
+        .queueCreateInfoCount = static_cast<uint32_t>(queueCreateInfos.size()),
+        .pQueueCreateInfos = queueCreateInfos.data(),
+        .enabledExtensionCount =
+            static_cast<uint32_t>(enabledExtensions.size()),
+        .ppEnabledExtensionNames = enabledExtensions.data(),
+        .pEnabledFeatures = &deviceFeatures,
+
+    };
+
+    if (vkCreateDevice(physicalDevice, &createInfo, nullptr, &device) !=
+        VK_SUCCESS) {
+      // print the errror message to the console
+      throw std::runtime_error("failed to create logical device! ");
+    }
+    vkGetDeviceQueue(device, indices.graphicsFamily.value(), 0, &graphicsQueue);
+    vkGetDeviceQueue(device, indices.presentFamily.value(), 0, &presentQueue);
+    std::cout << "graphics queue: " << graphicsQueue
+              << " present queue: " << presentQueue << std::endl;
+  }
+
+  bool isDeviceSuitable(VkPhysicalDevice device) {
+    // find the queue families for the device
+    QueueFamilyIndices indices = findQueueFamilies(device);
+    return indices.isComplete(); // For now, we consider all devices suitable.
+                                 // You can add more checks here.
+  }
+
+  void printQueueFamilies(VkPhysicalDevice device) {
+
+    uint32_t queueFamilyCount = 0;
+    vkGetPhysicalDeviceQueueFamilyProperties(device, &queueFamilyCount,
+                                             nullptr);
+    std::vector<VkQueueFamilyProperties> queueFamilies(queueFamilyCount);
+    vkGetPhysicalDeviceQueueFamilyProperties(device, &queueFamilyCount,
+                                             queueFamilies.data());
+    for (uint32_t i = 0; i < queueFamilies.size(); i++) {
+      VkFlags queueFlags = queueFamilies[i].queueFlags;
+      std::cout << "Queue Family " << i << ": "
+                << ((queueFlags & VK_QUEUE_GRAPHICS_BIT) ? "Graphics " : "")
+                << ((queueFlags & VK_QUEUE_COMPUTE_BIT) ? "Compute " : "")
+                << ((queueFlags & VK_QUEUE_TRANSFER_BIT) ? "Transfer " : "")
+                << ((queueFlags & VK_QUEUE_SPARSE_BINDING_BIT)
+                        ? "Sparse Binding "
+                        : "")
+                << std::endl;
+    }
+  }
+
+  QueueFamilyIndices findQueueFamilies(VkPhysicalDevice device) {
+    QueueFamilyIndices indices;
+
+    uint32_t queueFamilyCount = 0;
+    vkGetPhysicalDeviceQueueFamilyProperties(device, &queueFamilyCount,
+                                             nullptr);
+
+    std::vector<VkQueueFamilyProperties> queueFamilies(queueFamilyCount);
+    vkGetPhysicalDeviceQueueFamilyProperties(device, &queueFamilyCount,
+                                             queueFamilies.data());
+
+    int i = 0;
+    for (const auto &queueFamily : queueFamilies) {
+      if (queueFamily.queueFlags & VK_QUEUE_GRAPHICS_BIT) {
+        indices.graphicsFamily = i;
+      }
+      VkBool32 presentSupport = false;
+      vkGetPhysicalDeviceSurfaceSupportKHR(device, i, surface, &presentSupport);
+      if (presentSupport) {
+        indices.presentFamily = i;
+      }
+      if (indices.isComplete()) {
+        break;
+      }
+      i++;
+    }
+
+    return indices;
   }
 };
 
