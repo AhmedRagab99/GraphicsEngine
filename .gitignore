@@ -15,6 +15,7 @@ _deps/
 # macOS
 .DS_Store
 
+docs/
 # IDEs
 .idea/
 .vscode/*
