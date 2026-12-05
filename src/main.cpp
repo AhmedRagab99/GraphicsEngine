@@ -15,12 +15,14 @@
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_metal.h>
 #include <SDL3/SDL_vulkan.h>
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
 #include <exception>
 #include <iostream>
 #include <optional>
+#include <ostream>
 #include <set>
 #include <stdexcept>
 #include <vector>
@@ -35,7 +37,9 @@ const bool enableValidationLayers = false;
 const bool enableValidationLayers = true;
 #endif
 
-const std::vector<const char *> deviceExtensions = {};
+const std::vector<const char *> deviceExtensions = {
+    VK_KHR_SWAPCHAIN_EXTENSION_NAME,
+};
 // validation layer vector
 const std::vector<const char *> validationLayers = {
     "VK_LAYER_KHRONOS_validation"};
@@ -47,6 +51,16 @@ struct QueueFamilyIndices {
   bool isComplete() {
     return graphicsFamily.has_value() && presentFamily.has_value();
   }
+};
+
+// swap chain support details struct to hold the capabilities, formats and
+// present modes of the physical device
+// should know three things: the surface capabilities, the supported surface
+// formats, and the
+struct SwapChainSupportDetails {
+  VkSurfaceCapabilitiesKHR capabilities;
+  std::vector<VkSurfaceFormatKHR> formats;
+  std::vector<VkPresentModeKHR> presentModes;
 };
 
 class HelloTriangleApplication {
@@ -79,6 +93,15 @@ private:
   VkQueue presentQueue;
   VkSurfaceKHR surface;
 
+  // swap chains
+  VkSwapchainKHR swapChain;
+  std::vector<VkImage> swapChainImages;
+  VkFormat swapChainImageFormat;
+  VkExtent2D swapChainExtent;
+
+  // image views
+  std::vector<VkImageView> swapChainsImageViews;
+
   void initWindow() {
     // Initialize only the video subsystem
     if (!SDL_Init(SDL_INIT_VIDEO)) {
@@ -109,6 +132,8 @@ private:
     createSurface();
     pickPhysicalDevice();
     createLogicalDevice();
+    createSwapChain();
+    createImageViews();
   }
 
   void createSurface() {
@@ -138,6 +163,11 @@ private:
 
   void terminateApplication() {
     if (window) {
+
+      for (auto imageView : swapChainsImageViews) {
+        vkDestroyImageView(device, imageView, nullptr);
+      }
+      vkDestroySwapchainKHR(device, swapChain, nullptr);
       vkDestroyDevice(device, nullptr);
       // Destroy debug messenger if validation layers are enabled
       if (enableValidationLayers) {
@@ -427,11 +457,221 @@ private:
               << " present queue: " << presentQueue << std::endl;
   }
 
+  void createSwapChain() {
+    SwapChainSupportDetails swapChainSupportDetails =
+        querySwapChainSupport(physicalDevice);
+    VkSurfaceFormatKHR surfaceFormat =
+        chooseSwapSurfaceFormat(swapChainSupportDetails.formats);
+    VkPresentModeKHR presentMode =
+        chooseSwapPresentMode(swapChainSupportDetails.presentModes);
+    VkExtent2D extent = chooseSwapExtent(swapChainSupportDetails.capabilities);
+
+    // now adetermine the number of images in the swap chain
+    uint32_t imageCount =
+        swapChainSupportDetails.capabilities.minImageCount + 1;
+    if (swapChainSupportDetails.capabilities.maxImageCount > 0 &&
+        imageCount > swapChainSupportDetails.capabilities.maxImageCount) {
+      imageCount = swapChainSupportDetails.capabilities.maxImageCount;
+    }
+
+    // now create the swap chain object struct
+    VkSwapchainCreateInfoKHR createInfo = {
+        .sType = VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR,
+        .surface = surface,
+        .minImageCount = imageCount,
+        .imageExtent = extent,
+        .imageFormat = surfaceFormat.format,
+        .imageColorSpace = surfaceFormat.colorSpace,
+        // image layer is 1 as fir stereo 3d
+        .imageArrayLayers = 1,
+        // we draw straight into it
+        .imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT,
+        .presentMode = presentMode,
+    };
+
+    // after creating info i need to get the queue indecies
+    QueueFamilyIndices indices = findQueueFamilies(physicalDevice);
+    uint32_t queueFamilyIndices[] = {indices.graphicsFamily.value(),
+                                     indices.presentFamily.value()};
+
+    // check for the image sharing mode
+    if (indices.graphicsFamily != indices.presentFamily) {
+      createInfo.imageSharingMode = VK_SHARING_MODE_CONCURRENT;
+      createInfo.queueFamilyIndexCount = 2;
+      createInfo.pQueueFamilyIndices = queueFamilyIndices;
+    } else {
+      createInfo.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
+    }
+
+    createInfo.preTransform =
+        swapChainSupportDetails.capabilities.currentTransform;
+    createInfo.compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
+    createInfo.presentMode = presentMode;
+    // true for now for skip hidden pixels
+    createInfo.clipped = VK_TRUE;
+
+    createInfo.oldSwapchain = VK_NULL_HANDLE;
+
+    VkResult swapChainCreationResult =
+        vkCreateSwapchainKHR(device, &createInfo, nullptr, &swapChain);
+    if (swapChainCreationResult != VK_SUCCESS) {
+      throw std::runtime_error("failed to create the swap chain!");
+    }
+
+    // now for image
+    vkGetSwapchainImagesKHR(device, swapChain, &imageCount, nullptr);
+    swapChainImages.resize(imageCount);
+    vkGetSwapchainImagesKHR(device, swapChain, &imageCount,
+                            swapChainImages.data());
+
+    // finally save the format and print the new displays
+    swapChainImageFormat = surfaceFormat.format;
+    swapChainExtent = extent;
+
+    std::cout << "swap chains " << imageCount << "images," << extent.width
+              << "x" << extent.height
+              << (surfaceFormat.format == VK_FORMAT_B8G8R8A8_SRGB
+                      ? "VK_FORMAT_B8G8R8A8_SRGB"
+                      : ", other formats ")
+              << (presentMode == VK_PRESENT_MODE_MAILBOX_KHR ? ", MailBox"
+                                                             : ", Fifo")
+              << std::endl;
+  }
+
+  // create image views for swap chains
+  void createImageViews() {
+    swapChainsImageViews.resize(swapChainImages.size());
+    for (size_t i = 0; i < swapChainImages.size(); i++) {
+      // create image with the same format as the swap chains
+      VkImageViewCreateInfo imageCreateInfo = {
+          .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
+          .image = swapChainImages[i],
+          .viewType = VK_IMAGE_VIEW_TYPE_2D,
+          .format = swapChainImageFormat,
+          .components =
+              {
+                  .r = VK_COMPONENT_SWIZZLE_IDENTITY,
+                  .g = VK_COMPONENT_SWIZZLE_IDENTITY,
+                  .b = VK_COMPONENT_SWIZZLE_IDENTITY,
+                  .a = VK_COMPONENT_SWIZZLE_IDENTITY,
+              },
+          .subresourceRange = {.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
+                               .baseMipLevel = 0,
+                               .levelCount = 1,
+                               .baseArrayLayer = 0,
+                               .layerCount = 1},
+      };
+
+      // create the image now
+      VkResult imageView = vkCreateImageView(device, &imageCreateInfo, nullptr,
+                                             &swapChainsImageViews[i]);
+      if (imageView != VK_SUCCESS) {
+        throw std::runtime_error("failed to create the image view!");
+      }
+    }
+  }
+
   bool isDeviceSuitable(VkPhysicalDevice device) {
     // find the queue families for the device
     QueueFamilyIndices indices = findQueueFamilies(device);
-    return indices.isComplete(); // For now, we consider all devices suitable.
-                                 // You can add more checks here.
+    bool extensionsSupported = checkDeviceExtensionSupport(device);
+    // check if the device supports the required extensions
+    bool swapChainAdequate = false;
+    if (extensionsSupported) {
+      SwapChainSupportDetails swapChainSupport = querySwapChainSupport(device);
+      swapChainAdequate = !swapChainSupport.formats.empty() &&
+                          !swapChainSupport.presentModes.empty();
+    }
+    return indices.isComplete() && extensionsSupported && swapChainAdequate;
+  }
+
+  // pick the best surface format from the available formats
+  VkSurfaceFormatKHR chooseSwapSurfaceFormat(
+      const std::vector<VkSurfaceFormatKHR> &availableFormats) {
+    for (const auto &availableFormat : availableFormats) {
+      if (availableFormat.format == VK_FORMAT_B8G8R8A8_SRGB &&
+          availableFormat.colorSpace == VK_COLOR_SPACE_SRGB_NONLINEAR_KHR) {
+        return availableFormat;
+      }
+    }
+    return availableFormats[0];
+  }
+
+  // pick the best present mode from the available present modes
+  VkPresentModeKHR chooseSwapPresentMode(
+      const std::vector<VkPresentModeKHR> &availablePresentModes) {
+    for (const auto &availablePresentMode : availablePresentModes) {
+      if (availablePresentMode == VK_PRESENT_MODE_MAILBOX_KHR) {
+        return availablePresentMode;
+      }
+    }
+    return VK_PRESENT_MODE_FIFO_KHR;
+  }
+
+  // pick the best swap size from the available swap sizes
+  VkExtent2D chooseSwapExtent(const VkSurfaceCapabilitiesKHR &capabilities) {
+    if (capabilities.currentExtent.width != UINT32_MAX) {
+      return capabilities.currentExtent;
+    } else {
+      VkExtent2D actualExtent = {WIDTH, HEIGHT};
+      actualExtent.width =
+          std::clamp(capabilities.minImageExtent.width,
+                     capabilities.maxImageExtent.width, actualExtent.width);
+      actualExtent.height =
+          std::clamp(capabilities.minImageExtent.height,
+                     capabilities.maxImageExtent.height, actualExtent.height);
+      return actualExtent;
+    }
+  }
+
+  SwapChainSupportDetails querySwapChainSupport(VkPhysicalDevice device) {
+    SwapChainSupportDetails details;
+    vkGetPhysicalDeviceSurfaceCapabilitiesKHR(device, surface,
+                                              &details.capabilities);
+    uint32_t formatCount;
+    vkGetPhysicalDeviceSurfaceFormatsKHR(device, surface, &formatCount,
+                                         nullptr);
+    if (formatCount != 0) {
+      details.formats.resize(formatCount);
+      vkGetPhysicalDeviceSurfaceFormatsKHR(device, surface, &formatCount,
+                                           details.formats.data());
+    }
+    uint32_t presentModeCount;
+    vkGetPhysicalDeviceSurfacePresentModesKHR(device, surface,
+                                              &presentModeCount, nullptr);
+    if (presentModeCount != 0) {
+      details.presentModes.resize(presentModeCount);
+      vkGetPhysicalDeviceSurfacePresentModesKHR(
+          device, surface, &presentModeCount, details.presentModes.data());
+    }
+    std::cout << "Swap chain support details: " << std::endl;
+    std::cout << "Capabilities: " << std::endl;
+    std::cout << "minImageCount: " << details.capabilities.minImageCount
+              << std::endl;
+    std::cout << "maxImageCount: " << details.capabilities.maxImageCount
+              << std::endl;
+    // as single number like 50
+    std::cout << "surface formates: " << details.formats.size() << std::endl;
+
+    return details;
+  }
+
+  // check is put the device supports the required extensions in the set and
+  // returns true if all the extensions are supported
+  bool checkDeviceExtensionSupport(VkPhysicalDevice device) {
+    uint32_t extensionCount;
+    vkEnumerateDeviceExtensionProperties(device, nullptr, &extensionCount,
+                                         nullptr);
+    std::vector<VkExtensionProperties> availableExtensions(extensionCount);
+    vkEnumerateDeviceExtensionProperties(device, nullptr, &extensionCount,
+                                         availableExtensions.data());
+
+    std::set<std::string> requiredExtensions(deviceExtensions.begin(),
+                                             deviceExtensions.end());
+    for (const auto &extension : availableExtensions) {
+      requiredExtensions.erase(extension.extensionName);
+    }
+    return requiredExtensions.empty();
   }
 
   void printQueueFamilies(VkPhysicalDevice device) {
