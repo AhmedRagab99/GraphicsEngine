@@ -2,6 +2,10 @@
 
 macOS graphics engine (C++23) using SDL3, Vulkan (via MoltenVK) and Metal 4 (metal-cpp).
 
+## Screenshots
+
+![Colour-blended triangle rendered with Vulkan](screenshots/triangle.png)
+
 ## Requirements
 
 - macOS on Apple Silicon, with a Metal 4 capable OS/SDK (shaders are built with `-std=metal4.0`)

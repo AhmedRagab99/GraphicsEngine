@@ -34,7 +34,6 @@ add_custom_command(
 )
 
 # this one is used to make sure the shaders are built before the main target
-add_custom_target(shaders ALL DEPENDS ${METALLIB_OUTPUT_DIR})
 
 # meshoptimizer: meshlet building and mesh optimisation
 add_subdirectory(external/meshoptimizer)
@@ -70,6 +69,27 @@ target_link_libraries(GraphicsEngine PRIVATE SDL3::SDL3
 	glfw
 	glm
 )
+
+# adding the glsl library to spir-v
+find_program(GLSLC glslc HINTS $ENV{VULKAN_SDK}/bin REQUIRED)
+set(SHADER_SOURCES shaders/shader.vert shaders/shader.frag)
+
+foreach(SRC ${SHADER_SOURCES})
+	get_filename_component(NAME ${SRC} NAME)
+	set(SPV ${CMAKE_BINARY_DIR}/shaders/${NAME}.spv)
+	add_custom_command(
+		OUTPUT ${SPV}
+		COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_BINARY_DIR}/shaders
+
+		# that next command will translate the glsl code to spir-v
+		COMMAND ${GLSLC} ${CMAKE_SOURCE_DIR}/${SRC} -o ${SPV}
+		DEPENDS ${CMAKE_SOURCE_DIR}/${SRC}
+		COMMENT "Compiling ${SRC}")
+	list(APPEND SPV_FILES ${SPV})
+endforeach()
+
+add_custom_target(shaders ALL DEPENDS ${METALLIB_OUTPUT_DIR} ${SPV_FILES})
+add_dependencies(GraphicsEngine shaders)
 
 # `cmake --build build --target run` rebuilds GraphicsEngine if needed, then runs it
 add_custom_target(run COMMAND GraphicsEngine DEPENDS GraphicsEngine USES_TERMINAL)
