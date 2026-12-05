@@ -70,3 +70,6 @@ target_link_libraries(GraphicsEngine PRIVATE SDL3::SDL3
 	glfw
 	glm
 )
+
+# `cmake --build build --target run` rebuilds GraphicsEngine if needed, then runs it
+add_custom_target(run COMMAND GraphicsEngine DEPENDS GraphicsEngine USES_TERMINAL)
