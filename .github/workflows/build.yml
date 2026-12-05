@@ -15,7 +15,7 @@ jobs:
           submodules: recursive
 
       - name: Install dependencies
-        run: brew install cmake vulkan-headers vulkan-loader molten-vk
+        run: brew install cmake vulkan-headers vulkan-loader molten-vk shaderc
 
       - name: Ensure Metal toolchain
         run: xcrun -sdk macosx metal --version || xcodebuild -downloadComponent MetalToolchain
