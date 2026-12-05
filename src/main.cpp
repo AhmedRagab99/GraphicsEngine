@@ -108,7 +108,9 @@ private:
   VkCommandBuffer commandBuffer;
 
   VkSemaphore imageAvailableSemaphore;
-  VkSemaphore renderFinishedSemaphore;
+  // one per swapchain image: present may still hold it until that image is
+  // re-acquired
+  std::vector<VkSemaphore> renderFinishedSemaphores;
   VkFence inFlightFence;
 
   void initWindow() {
@@ -305,10 +307,15 @@ private:
                                 .flags = VK_FENCE_CREATE_SIGNALED_BIT};
     if (vkCreateSemaphore(device, &semaphoreInfo, nullptr,
                           &imageAvailableSemaphore) != VK_SUCCESS ||
-        vkCreateSemaphore(device, &semaphoreInfo, nullptr,
-                          &renderFinishedSemaphore) != VK_SUCCESS ||
         vkCreateFence(device, &fenceInfo, nullptr, &inFlightFence)) {
       throw std::runtime_error("failed sync object for a frame!");
+    }
+    renderFinishedSemaphores.resize(swapChainImages.size());
+    for (auto &semaphore : renderFinishedSemaphores) {
+      if (vkCreateSemaphore(device, &semaphoreInfo, nullptr, &semaphore) !=
+          VK_SUCCESS) {
+        throw std::runtime_error("failed to create render finished semaphore!");
+      }
     }
   }
 
@@ -323,13 +330,14 @@ private:
     recordCommandBuffer(commandBuffer, imageIndex);
 
     VkSemaphore waitSemaphores[] = {imageAvailableSemaphore};
-    VkSemaphore signalSemaphores[] = {renderFinishedSemaphore};
+    VkSemaphore signalSemaphores[] = {renderFinishedSemaphores[imageIndex]};
     VkPipelineStageFlags stageFlags[] = {
         VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT};
     // submit it to the queue
     VkSubmitInfo submitInfo{.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
+                            .waitSemaphoreCount = 1,
                             .pWaitSemaphores = waitSemaphores,
-                            .signalSemaphoreCount = 1,
+                            .pWaitDstStageMask = stageFlags,
                             .commandBufferCount = 1,
                             .pCommandBuffers = &commandBuffer,
                             .signalSemaphoreCount = 1,
@@ -523,7 +531,9 @@ private:
   void terminateApplication() {
     if (window) {
       vkDestroySemaphore(device, imageAvailableSemaphore, nullptr);
-      vkDestroySemaphore(device, renderFinishedSemaphore, nullptr);
+      for (auto semaphore : renderFinishedSemaphores) {
+        vkDestroySemaphore(device, semaphore, nullptr);
+      }
       vkDestroyFence(device, inFlightFence, nullptr);
       vkDestroyCommandPool(device, commandPool, nullptr);
       for (auto framebuffer : swapChainFrameBuffers) {
