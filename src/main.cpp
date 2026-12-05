@@ -1,18 +1,12 @@
-#include "Foundation/NSString.hpp"
-#include "Metal/MTL4CommandAllocator.hpp"
-#include "Metal/MTL4CommandQueue.hpp"
 
-#include "Metal/MTLRenderCommandEncoder.hpp"
 #include "SDL3/SDL_events.h"
-#include "SDL3/SDL_oldnames.h"
+#include "SDL3/SDL_mutex.h"
 #include "SDL3/SDL_stdinc.h"
 #include "vulkan/vk_platform.h"
 #include "vulkan/vulkan_core.h"
 
 #include <Foundation/Foundation.hpp>
-#include <GLFW/glfw3.h>
-#include <Metal/Metal.hpp>
-#include <QuartzCore/QuartzCore.hpp>
+
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_metal.h>
 #include <SDL3/SDL_vulkan.h>
@@ -105,9 +99,17 @@ private:
 
   // image views
   std::vector<VkImageView> swapChainsImageViews;
+  std::vector<VkFramebuffer> swapChainFrameBuffers;
   VkRenderPass renderPass;
   VkPipelineLayout pipelinelayout;
   VkPipeline graphicsPipeline;
+
+  VkCommandPool commandPool;
+  VkCommandBuffer commandBuffer;
+
+  VkSemaphore imageAvailableSemaphore;
+  VkSemaphore renderFinishedSemaphore;
+  VkFence inFlightFence;
 
   void initWindow() {
     // Initialize only the video subsystem
@@ -288,6 +290,163 @@ private:
     createImageViews();
     createRenderPass();
     createGraphicsPipeline();
+    createFrameBuffers();
+    createCommandPool();
+    createCommandBuffer();
+    createSyncObjects();
+  }
+
+  void createSyncObjects() {
+    VkSemaphoreCreateInfo semaphoreInfo{
+        .sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
+
+    VkFenceCreateInfo fenceInfo{.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO,
+                                // starts out lit
+                                .flags = VK_FENCE_CREATE_SIGNALED_BIT};
+    if (vkCreateSemaphore(device, &semaphoreInfo, nullptr,
+                          &imageAvailableSemaphore) != VK_SUCCESS ||
+        vkCreateSemaphore(device, &semaphoreInfo, nullptr,
+                          &renderFinishedSemaphore) != VK_SUCCESS ||
+        vkCreateFence(device, &fenceInfo, nullptr, &inFlightFence)) {
+      throw std::runtime_error("failed sync object for a frame!");
+    }
+  }
+
+  void drawFrame() {
+    vkWaitForFences(device, 1, &inFlightFence, VK_TRUE, UINT64_MAX);
+    vkResetFences(device, 1, &inFlightFence);
+
+    uint32_t imageIndex;
+    vkAcquireNextImageKHR(device, swapChain, UINT64_MAX,
+                          imageAvailableSemaphore, VK_NULL_HANDLE, &imageIndex);
+    vkResetCommandBuffer(commandBuffer, 0);
+    recordCommandBuffer(commandBuffer, imageIndex);
+
+    VkSemaphore waitSemaphores[] = {imageAvailableSemaphore};
+    VkSemaphore signalSemaphores[] = {renderFinishedSemaphore};
+    VkPipelineStageFlags stageFlags[] = {
+        VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT};
+    // submit it to the queue
+    VkSubmitInfo submitInfo{.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
+                            .pWaitSemaphores = waitSemaphores,
+                            .signalSemaphoreCount = 1,
+                            .commandBufferCount = 1,
+                            .pCommandBuffers = &commandBuffer,
+                            .signalSemaphoreCount = 1,
+                            .pSignalSemaphores = signalSemaphores};
+
+    if (vkQueueSubmit(graphicsQueue, 1, &submitInfo, inFlightFence) !=
+        VK_SUCCESS) {
+      throw std::runtime_error("failed to submit draw command buffer!");
+    }
+
+    VkSwapchainKHR swapChains[] = {swapChain};
+    VkPresentInfoKHR presentInfo{
+        .sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR,
+        .waitSemaphoreCount = 1,
+        .pWaitSemaphores = signalSemaphores,
+        .swapchainCount = 1,
+        .pSwapchains = swapChains,
+        .pImageIndices = &imageIndex,
+    };
+
+    vkQueuePresentKHR(presentQueue, &presentInfo);
+  }
+
+  void createCommandPool() {
+    QueueFamilyIndices queueFamilyIndices = findQueueFamilies(physicalDevice);
+    VkCommandPoolCreateInfo poolInfo{
+        .sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
+        .flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT,
+        .queueFamilyIndex = queueFamilyIndices.graphicsFamily.value()};
+    if (vkCreateCommandPool(device, &poolInfo, nullptr, &commandPool) !=
+        VK_SUCCESS) {
+      throw std::runtime_error("failed to create the command pool!");
+    }
+  }
+
+  void createCommandBuffer() {
+    VkCommandBufferAllocateInfo allocInfo{
+        .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
+        .commandPool = commandPool,
+        .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY,
+        .commandBufferCount = 1};
+
+    if (vkAllocateCommandBuffers(device, &allocInfo, &commandBuffer) !=
+        VK_SUCCESS) {
+      throw std::runtime_error("failed to allocate command buffer!");
+    }
+  }
+
+  void recordCommandBuffer(VkCommandBuffer commandBuffer, uint32_t imageIndex) {
+
+    VkCommandBufferBeginInfo beginInfo{
+        .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+    if (vkBeginCommandBuffer(commandBuffer, &beginInfo) != VK_SUCCESS) {
+      throw std::runtime_error("failed to begin recording command buffer!");
+    }
+    VkClearValue clearColor = {{{0.0f, 0.0f, 0.0f, 1.0f}}};
+
+    VkRenderPassBeginInfo renderPassInfo{
+        .sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
+        .renderPass = renderPass,
+        // which plate to draw on
+        .framebuffer = swapChainFrameBuffers[imageIndex],
+        .renderArea =
+            {
+                .offset = {0, 0},
+                .extent = swapChainExtent,
+
+            },
+        .clearValueCount = 1,
+        .pClearValues = &clearColor};
+
+    // begin
+    vkCmdBeginRenderPass(commandBuffer, &renderPassInfo,
+                         VK_SUBPASS_CONTENTS_INLINE);
+    // bind the graphics pipeline
+    vkCmdBindPipeline(commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                      graphicsPipeline);
+    // set the view port and scissor
+
+    VkViewport viewPort{.x = 0.0f,
+                        .y = 0.0f,
+                        .width = float(swapChainExtent.width),
+                        .height = float(swapChainExtent.height),
+                        .minDepth = 0.0f,
+                        .maxDepth = 1.0f};
+    vkCmdSetViewport(commandBuffer, 0, 1, &viewPort);
+
+    VkRect2D scissor{.offset = {0, 0}, .extent = swapChainExtent};
+    vkCmdSetScissor(commandBuffer, 0, 1, &scissor);
+
+    // the actual draw command
+    vkCmdDraw(commandBuffer, 3, 1, 0, 0);
+    vkCmdEndRenderPass(commandBuffer);
+    if (vkEndCommandBuffer(commandBuffer) != VK_SUCCESS) {
+      throw std::runtime_error("failed to record command buffer!");
+    }
+  }
+
+  void createFrameBuffers() {
+    swapChainFrameBuffers.resize(swapChainsImageViews.size());
+    for (size_t i = 0; i < swapChainFrameBuffers.size(); i++) {
+      VkImageView attachments[] = {swapChainsImageViews[i]};
+
+      VkFramebufferCreateInfo framebufferInfo{
+          .sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO,
+          .renderPass = renderPass,
+          .attachmentCount = 1,
+          .pAttachments = attachments,
+          .width = swapChainExtent.width,
+          .height = swapChainExtent.height,
+          .layers = 1};
+
+      if (vkCreateFramebuffer(device, &framebufferInfo, nullptr,
+                              &swapChainFrameBuffers[i]) != VK_SUCCESS) {
+        throw std::runtime_error("failed to create framebuffer");
+      };
+    }
   }
 
   void createRenderPass() {
@@ -295,7 +454,7 @@ private:
         .format = swapChainImageFormat,
         .samples = VK_SAMPLE_COUNT_1_BIT,
         .loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR,
-        .storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE,
+        .storeOp = VK_ATTACHMENT_STORE_OP_STORE,
         .stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE,
         .stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE,
         .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
@@ -309,12 +468,24 @@ private:
                                     .colorAttachmentCount = 1,
                                     .pColorAttachments = &colorAttachmentRef};
 
+    // create a dependency
+    VkSubpassDependency dependency{
+        .srcSubpass = VK_SUBPASS_EXTERNAL,
+        .dstSubpass = 0,
+        .srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+        .dstStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+        .srcAccessMask = 0,
+        .dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT};
+
     VkRenderPassCreateInfo renderPassInfo = {
         .sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO,
         .attachmentCount = 1,
         .pAttachments = &colorAttachment,
         .subpassCount = 1,
-        .pSubpasses = &subPass};
+        .pSubpasses = &subPass,
+        .dependencyCount = 1,
+        .pDependencies = &dependency,
+    };
 
     if (vkCreateRenderPass(device, &renderPassInfo, nullptr, &renderPass) !=
         VK_SUCCESS) {
@@ -344,11 +515,20 @@ private:
           break;
         }
       }
+      drawFrame();
     }
+    vkDeviceWaitIdle(device);
   }
 
   void terminateApplication() {
     if (window) {
+      vkDestroySemaphore(device, imageAvailableSemaphore, nullptr);
+      vkDestroySemaphore(device, renderFinishedSemaphore, nullptr);
+      vkDestroyFence(device, inFlightFence, nullptr);
+      vkDestroyCommandPool(device, commandPool, nullptr);
+      for (auto framebuffer : swapChainFrameBuffers) {
+        vkDestroyFramebuffer(device, framebuffer, nullptr);
+      }
       vkDestroyPipeline(device, graphicsPipeline, nullptr);
       vkDestroyPipelineLayout(device, pipelinelayout, nullptr);
       vkDestroyRenderPass(device, renderPass, nullptr);
@@ -659,8 +839,8 @@ private:
         .sType = VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR,
         .surface = surface,
         .minImageCount = imageCount,
-        .imageExtent = extent,
         .imageFormat = surfaceFormat.format,
+        .imageExtent = extent,
         .imageColorSpace = surfaceFormat.colorSpace,
         // image layer is 1 as fir stereo 3d
         .imageArrayLayers = 1,
